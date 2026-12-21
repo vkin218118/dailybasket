@@ -1,3 +1,4 @@
+const { stockFilter, staleStock } = require('../utils/stockGuard');
 const productModel = require('../models/product');
 const { serializeSellerProduct } = require('../utils/serializers');
 const { badRequest, conflict, forbidden, notFound } = require('../utils/errors');
@@ -95,8 +96,12 @@ async function updateProduct(req, res) {
     values.images = values.imageUrl ? [values.imageUrl] : [];
   }
 
-  const updated = await productModel.updateSellerProduct(req.params.idOrSlug, storeIds, values);
-  if (!updated) throw notFound('Product not found in your shop');
+  const updated = await productModel.updateSellerProduct(
+    req.params.idOrSlug, storeIds, values, stockFilter(req.body, values));
+  if (!updated) {
+    if (values.stock !== undefined) throw staleStock();
+    throw notFound('Product not found in your shop');
+  }
   return res.status(200).json({ success: true, product: serializeSellerProduct(updated) });
 }
 

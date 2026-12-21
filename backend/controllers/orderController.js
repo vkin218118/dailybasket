@@ -1,4 +1,6 @@
+const crypto = require('crypto');
 const { ObjectId } = require('mongodb');
+const { getDB, withTransaction } = require('../config/db');
 const cartModel = require('../models/cart');
 const productModel = require('../models/product');
 const orderModel = require('../models/order');
@@ -6,6 +8,7 @@ const storeModel = require('../models/store');
 const notificationModel = require('../models/notification');
 const { serializeOrder, serializeProduct } = require('../utils/serializers');
 const { calculateTotals } = require('../utils/pricing');
+const { applyOrderStatus } = require('../utils/orderStatus');
 const { badRequest, conflict, forbidden, notFound } = require('../utils/errors');
 const { string, oneOf, integer, pagination } = require('../utils/validate');
 
@@ -19,15 +22,20 @@ const ORDER_STATUSES = [
 ];
 const PAYMENT_METHODS = ['upi', 'card', 'cod', 'netbanking'];
 
-async function restockItems(items) {
-  const restockable = items.filter((item) => item.fulfillmentStatus !== 'cancelled');
-  await Promise.all(restockable.map((item) => productModel.incrementStock(item.productId, item.qty)));
+function generateOrderNumber() {
+  return `DB${String(Date.now()).slice(-9)}${crypto.randomInt(1000, 10000)}`;
 }
 
-function generateOrderNumber() {
-  const suffix = String(Date.now()).slice(-9);
-  const random = Math.floor(Math.random() * 90 + 10);
-  return `DB${suffix}${random}`;
+// A duplicate key aborts the whole transaction, so run it again with a new number.
+async function retryDuplicateNumber(run, attempts = 3) {
+  try {
+    return await run();
+  } catch (error) {
+    if (attempts > 1 && error?.code === 11000 && error.keyPattern?.orderNumber) {
+      return retryDuplicateNumber(run, attempts - 1);
+    }
+    throw error;
+  }
 }
 
 async function createOrder(req, res) {
@@ -47,95 +55,87 @@ async function createOrder(req, res) {
     if (!address) throw badRequest('Choose a saved delivery address first');
   }
 
-  const cart = await cartModel.getOrCreateCart(req.user._id);
-  if (!cart.items.length) throw badRequest('Your cart is empty');
+  await cartModel.getOrCreateCart(req.user._id);
 
-  const products = await productModel.findManyByIds(cart.items.map((item) => String(item.productId)));
-  const productsById = new Map(products.map((product) => [String(product._id), product]));
+  // Stock, order and cart change together or not at all. A double-submitted
+  // checkout conflicts on the cart, retries, and then finds it empty.
+  const { order, items, orderStoreIds } = await retryDuplicateNumber(() => withTransaction(async (session) => {
+    const cart = await getDB().collection('carts')
+      .findOne({ userId: new ObjectId(req.user._id) }, { session });
+    if (!cart?.items.length) throw badRequest('Your cart is empty');
 
-  const items = [];
-  let subtotal = 0;
+    const products = await productModel.findManyByIds(
+      cart.items.map((item) => String(item.productId)), { session });
+    const productsById = new Map(products.map((product) => [String(product._id), product]));
 
-  for (const cartItem of cart.items) {
-    const product = productsById.get(String(cartItem.productId));
-    if (!product || product.active === false || product.archived === true) {
-      throw badRequest('One or more items are no longer available');
+    // Products without a shop fall back to the selected one; all must be open.
+    const ids = [...new Set([storeId, ...products.map((product) => product.storeId || storeId)])];
+    const open = await getDB().collection('stores')
+      .find({ id: { $in: ids }, ...storeModel.ACTIVE_STORE_FILTER }, { session }).toArray();
+    if (open.length !== ids.length) {
+      throw badRequest('A shop in your basket is not accepting orders right now');
     }
-    if (cartItem.qty > product.stock) {
-      throw badRequest(`Only ${product.stock} of ${product.name} left in stock`);
+
+    const lines = [];
+    let subtotal = 0;
+    for (const cartItem of cart.items) {
+      const product = productsById.get(String(cartItem.productId));
+      if (!product || product.active === false || product.archived === true) {
+        throw badRequest('One or more items are no longer available');
+      }
+      if (cartItem.qty > product.stock) {
+        throw badRequest(`Only ${product.stock} of ${product.name} left in stock`);
+      }
+      if (!await productModel.decrementStock(product._id, cartItem.qty, { session })) {
+        throw conflict(`Not enough stock for ${product.name}. Please refresh your cart.`);
+      }
+      subtotal += product.price * cartItem.qty;
+      lines.push({
+        productId: product._id,
+        name: product.name,
+        brand: product.brand,
+        unit: product.unit,
+        price: product.price,
+        qty: cartItem.qty,
+        icon: product.icon,
+        tone: product.tone,
+        imageUrl: product.imageUrl || '',
+        storeId: product.storeId || storeId,
+        storeName: product.storeName || store.name,
+        fulfillmentStatus: 'placed',
+      });
     }
 
-    subtotal += product.price * cartItem.qty;
-    items.push({
-      productId: product._id,
-      name: product.name,
-      brand: product.brand,
-      unit: product.unit,
-      price: product.price,
-      qty: cartItem.qty,
-      icon: product.icon,
-      tone: product.tone,
-      imageUrl: product.imageUrl || '',
-      storeId: product.storeId || storeId,
-      storeName: product.storeName || store.name,
-      fulfillmentStatus: 'placed',
-    });
-  }
+    const totals = calculateTotals(Math.round(subtotal * 100) / 100, { mode, couponCode });
+    const storeIds = [...new Set(lines.map((item) => item.storeId))];
+    const now = new Date();
+    const created = await orderModel.createOrder({
+      orderNumber: generateOrderNumber(),
+      userId: new ObjectId(req.user._id),
+      placedAt: now,
+      mode,
+      storeId,
+      storeIds,
+      ...(address ? { address } : {}),
+      slot,
+      paymentMethod,
+      items: lines,
+      subtotal: totals.subtotal,
+      discount: totals.discount,
+      deliveryFee: totals.deliveryFee,
+      handlingFee: totals.handlingFee,
+      total: totals.total,
+      ...(totals.couponCode ? { couponCode: totals.couponCode } : {}),
+      status: 'placed',
+      createdAt: now,
+      updatedAt: now,
+    }, { session });
 
-  subtotal = Math.round(subtotal * 100) / 100;
-  const totals = calculateTotals(subtotal, { mode, couponCode });
+    await getDB().collection('carts').updateOne(
+      { _id: cart._id }, { $set: { items: [], updatedAt: now } }, { session });
 
-  const decremented = [];
-  for (const item of items) {
-    // eslint-disable-next-line no-await-in-loop
-    const ok = await productModel.decrementStock(item.productId, item.qty);
-    if (!ok) {
-      // eslint-disable-next-line no-await-in-loop
-      await restockItems(decremented);
-      throw conflict(`Not enough stock for ${item.name}. Please refresh your cart.`);
-    }
-    decremented.push(item);
-  }
-
-  const now = new Date();
-  const orderStoreIds = [...new Set(items.map((item) => item.storeId))];
-  const orderDocument = {
-    orderNumber: generateOrderNumber(),
-    userId: new ObjectId(req.user._id),
-    placedAt: now,
-    mode,
-    storeId,
-    storeIds: orderStoreIds,
-    ...(address ? { address } : {}),
-    slot,
-    paymentMethod,
-    items,
-    subtotal: totals.subtotal,
-    discount: totals.discount,
-    deliveryFee: totals.deliveryFee,
-    handlingFee: totals.handlingFee,
-    total: totals.total,
-    ...(totals.couponCode ? { couponCode: totals.couponCode } : {}),
-    status: 'placed',
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  let order;
-  try {
-    order = await orderModel.createOrder(orderDocument);
-  } catch (error) {
-    try {
-      if (error?.code !== 11000) throw error;
-      // Extremely unlikely order-number collision: retry once with a fresh number.
-      order = await orderModel.createOrder({ ...orderDocument, orderNumber: generateOrderNumber() });
-    } catch (retryError) {
-      await restockItems(items);
-      throw retryError;
-    }
-  }
-
-  await cartModel.clearCart(req.user._id);
+    return { order: created, items: lines, orderStoreIds: storeIds };
+  }));
 
   try {
     await notificationModel.createForNewOrder(order, orderStoreIds, items, [store]);
@@ -187,52 +187,35 @@ async function getOrder(req, res) {
   return res.status(200).json({ success: true, order: serializeOrder(order) });
 }
 
+// Reads, checks ownership, validates the transition and restocks in one transaction.
+async function changeStatus(req, status, { ownerOnly = false } = {}) {
+  return withTransaction(async (session) => {
+    const order = await orderModel.findByIdOrNumber(req.params.idOrNumber, { session });
+    if (!order) throw notFound('Order not found');
+    if (ownerOnly && req.user.role !== 'admin' && String(order.userId) !== String(req.user._id)) {
+      throw forbidden('You do not have access to that order');
+    }
+    if (ownerOnly && order.status === status) {
+      throw conflict(`This order is already ${status.replace(/_/g, ' ')}`);
+    }
+    return applyOrderStatus(order, status, session);
+  });
+}
+
 async function updateOrderStatus(req, res) {
   const status = oneOf(req.body.status, 'status', ORDER_STATUSES, { required: true });
-  const order = await orderModel.findByIdOrNumber(req.params.idOrNumber);
-  if (!order) throw notFound('Order not found');
-
-  if (status === order.status) {
-    return res.status(200).json({ success: true, order: serializeOrder(order) });
-  }
-
-  if (status === 'cancelled' && ['placed', 'packed'].includes(order.status)) {
-    await restockItems(order.items);
-  }
-
-  const updated = status === 'return_requested'
-    ? await orderModel.updateStatus(req.params.idOrNumber, status)
-    : await orderModel.setAllItemsStatus(req.params.idOrNumber, status);
-  return res.status(200).json({ success: true, order: serializeOrder(updated) });
+  const order = await changeStatus(req, status);
+  return res.status(200).json({ success: true, order: serializeOrder(order) });
 }
 
 async function cancelOrder(req, res) {
-  const order = await orderModel.findByIdOrNumber(req.params.idOrNumber);
-  if (!order) throw notFound('Order not found');
-
-  const isOwner = String(order.userId) === String(req.user._id);
-  if (!isOwner && req.user.role !== 'admin') throw forbidden('You do not have access to that order');
-  if (!['placed', 'packed'].includes(order.status)) {
-    throw conflict('This order can no longer be cancelled');
-  }
-
-  await restockItems(order.items);
-  const updated = await orderModel.setAllItemsStatus(req.params.idOrNumber, 'cancelled');
-  return res.status(200).json({ success: true, order: serializeOrder(updated) });
+  const order = await changeStatus(req, 'cancelled', { ownerOnly: true });
+  return res.status(200).json({ success: true, order: serializeOrder(order) });
 }
 
 async function requestReturn(req, res) {
-  const order = await orderModel.findByIdOrNumber(req.params.idOrNumber);
-  if (!order) throw notFound('Order not found');
-
-  const isOwner = String(order.userId) === String(req.user._id);
-  if (!isOwner && req.user.role !== 'admin') throw forbidden('You do not have access to that order');
-  if (order.status !== 'delivered') {
-    throw conflict('Only delivered orders can be returned');
-  }
-
-  const updated = await orderModel.updateStatus(req.params.idOrNumber, 'return_requested');
-  return res.status(200).json({ success: true, order: serializeOrder(updated) });
+  const order = await changeStatus(req, 'return_requested', { ownerOnly: true });
+  return res.status(200).json({ success: true, order: serializeOrder(order) });
 }
 
 module.exports = {

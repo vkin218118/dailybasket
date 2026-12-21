@@ -418,7 +418,7 @@ export const api = {
           method: 'POST',
           body: input,
         }),
-      update: (idOrSlug: string, input: Partial<SellerProductInput>, storeId?: string) =>
+      update: (idOrSlug: string, input: Partial<SellerProductInput> & { expectedStock?: number }, storeId?: string) =>
         request<{ success: boolean; product: SellerProduct }>(
           `/api/seller/products/${encodeURIComponent(idOrSlug)}${sellerQuery({ storeId })}`,
           { method: 'PATCH', body: input },

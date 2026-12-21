@@ -20,7 +20,7 @@ async function findByIdentifier(identifier) {
   const value = String(identifier || '').trim().toLowerCase();
   if (!value) return null;
   return collection().findOne({
-    $or: [{ email: value }, { phone: value.replace(/^\+?91/, '') }],
+    $or: [{ email: value }, { phone: value.replace(/^(\+91|91(?=\d{10}$))/, '') }],
   });
 }
 
@@ -29,7 +29,7 @@ async function createUser(document) {
   const user = {
     name: document.name,
     email: document.email,
-    phone: document.phone || undefined,
+    ...(document.phone ? { phone: document.phone } : {}),
     passwordHash: document.passwordHash,
     role: 'customer',
     dob: document.dob || '',

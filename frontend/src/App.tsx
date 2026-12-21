@@ -1,3 +1,5 @@
+import { lazy } from 'react';
+import { PageLoader } from './components/PageLoader';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { CatalogProvider, useCatalog } from './store/CatalogContext';
@@ -22,14 +24,16 @@ import { OrdersPage } from './pages/account/OrdersPage';
 import { AddressesPage } from './pages/account/AddressesPage';
 import { FavouritesPage } from './pages/account/FavouritesPage';
 import { RewardsPage } from './pages/account/RewardsPage';
-import { SellerLayout } from './pages/seller/SellerLayout';
-import { SellerDashboardPage } from './pages/seller/SellerDashboardPage';
-import { SellerOrdersPage } from './pages/seller/SellerOrdersPage';
-import { SellerOrderDetailPage } from './pages/seller/SellerOrderDetailPage';
-import { SellerProductsPage } from './pages/seller/SellerProductsPage';
-import { SellerProductEditorPage } from './pages/seller/SellerProductEditorPage';
-import { SellerFinancePage } from './pages/seller/SellerFinancePage';
-import { SellerSettingsPage } from './pages/seller/SellerSettingsPage';
+
+// Seller screens load on demand so shoppers do not download them.
+const SellerLayout = lazy(() => import('./pages/seller/SellerLayout').then((m) => ({ default: m.SellerLayout })));
+const SellerDashboardPage = lazy(() => import('./pages/seller/SellerDashboardPage').then((m) => ({ default: m.SellerDashboardPage })));
+const SellerOrdersPage = lazy(() => import('./pages/seller/SellerOrdersPage').then((m) => ({ default: m.SellerOrdersPage })));
+const SellerOrderDetailPage = lazy(() => import('./pages/seller/SellerOrderDetailPage').then((m) => ({ default: m.SellerOrderDetailPage })));
+const SellerProductsPage = lazy(() => import('./pages/seller/SellerProductsPage').then((m) => ({ default: m.SellerProductsPage })));
+const SellerProductEditorPage = lazy(() => import('./pages/seller/SellerProductEditorPage').then((m) => ({ default: m.SellerProductEditorPage })));
+const SellerFinancePage = lazy(() => import('./pages/seller/SellerFinancePage').then((m) => ({ default: m.SellerFinancePage })));
+const SellerSettingsPage = lazy(() => import('./pages/seller/SellerSettingsPage').then((m) => ({ default: m.SellerSettingsPage })));
 
 function AppRoutes() {
   const { version } = useCatalog();
@@ -64,7 +68,7 @@ function AppRoutes() {
         </Route>
         <Route path="*" element={<NotFoundPage />} />
       </Route>
-      <Route path="seller" element={<SellerLayout />}>
+      <Route path="seller" element={<PageLoader><SellerLayout /></PageLoader>}>
         <Route index element={<SellerDashboardPage />} />
         <Route path="orders"  element={<SellerOrdersPage />} />
         <Route path="orders/:orderNumber" element={<SellerOrderDetailPage />} />

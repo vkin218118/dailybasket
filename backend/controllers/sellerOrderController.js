@@ -1,8 +1,9 @@
 const { ObjectId } = require('mongodb');
-const { getDB } = require('../config/db');
+const { getDB, withTransaction } = require('../config/db');
 const orderModel = require('../models/order');
 const productModel = require('../models/product');
 const { serializeSellerOrder } = require('../utils/serializers');
+const { TRANSITIONS } = require('../utils/orderStatus');
 const { conflict, notFound } = require('../utils/errors');
 const { oneOf, string, pagination } = require('../utils/validate');
 const { resolveStoreIds } = require('../middleware/auth');
@@ -81,63 +82,51 @@ async function getOrder(req, res) {
   });
 }
 
-async function restockOwnItems(items) {
-  await Promise.all(items.map((item) => productModel.incrementStock(item.productId, item.qty)));
-}
-
 async function updateStatus(req, res) {
   const storeIds = resolveStoreIds(req, req.query.storeId);
   const status = oneOf(req.body.status, 'status', SELLER_UPDATABLE, { required: true });
-  const order = await orderModel.findSellerOrder(req.params.idOrNumber, storeIds);
-  if (!order) throw notFound('Order not found');
-  if (order.status === 'return_requested') {
-    throw conflict('This order has a return request and cannot be updated');
-  }
+  const updated = await withTransaction(async (session) => {
+    const order = await orderModel.findSellerOrder(req.params.idOrNumber, storeIds, { session });
+    if (!order) throw notFound('Order not found');
+    if (order.status === 'return_requested') {
+      throw conflict('This order has a return request and cannot be updated');
+    }
 
-  const ownItems = ownItemsOrNotFound(order, storeIds);
-  const current = orderShopStatus(order, ownItems);
-  if (current === status) {
-    return res.status(200).json({
-      success: true,
-      message: 'Order already has that status',
-      order: serializeSellerOrder(order, ownItems, {
-        shopStatus: shopStatusOf(order, ownItems),
-      }),
+    const ownItems = ownItemsOrNotFound(order, storeIds);
+    const current = orderShopStatus(order, ownItems);
+    if (current === status) return order;
+
+    if (!(TRANSITIONS[current] || []).includes(status)) {
+      throw conflict(`Cannot move a ${current.replace(/_/g, ' ')} order to ${status.replace(/_/g, ' ')}`);
+    }
+
+    const now = new Date();
+    const allowedStores = new Set(storeIds.map(String));
+    const moved = [];
+    const nextItems = (order.items || []).map((item) => {
+      const itemStore = String(item.storeId || order.storeId || '');
+      // Items already cancelled were restocked once and must not be revived.
+      if (!allowedStores.has(itemStore) || item.fulfillmentStatus === 'cancelled') return item;
+      moved.push(item);
+      return { ...item, fulfillmentStatus: status, fulfillmentUpdatedAt: now };
     });
-  }
 
-  const transitions = {
-    placed: ['packed', 'cancelled'],
-    packed: ['out_for_delivery', 'cancelled'],
-    out_for_delivery: ['delivered'],
-    delivered: [],
-    cancelled: [],
-  };
-  const allowed = transitions[current] || [];
-  if (!allowed.includes(status)) {
-    throw conflict(`Cannot move a ${current.replace(/_/g, ' ')} order to ${status.replace(/_/g, ' ')}`);
-  }
+    if (status === 'cancelled') {
+      for (const item of moved) {
+        // eslint-disable-next-line no-await-in-loop
+        await productModel.incrementStock(item.productId, item.qty, { session });
+      }
+    }
 
-  const now = new Date();
-  const allowedStores = new Set(storeIds.map(String));
-  const nextItems = (order.items || []).map((item) => {
-    const itemStore = String(item.storeId || order.storeId || '');
-    if (!allowedStores.has(itemStore)) return item;
-    return { ...item, fulfillmentStatus: status, fulfillmentUpdatedAt: now };
+    const nextStatus = recomputeOrderStatus({ ...order, items: nextItems });
+    const values = {
+      items: nextItems,
+      status: nextStatus,
+      ...(nextStatus === 'delivered' && !order.deliveredAt ? { deliveredAt: now } : {}),
+    };
+    return orderModel.updateById(order._id, values, { session });
   });
 
-  if (status === 'cancelled') {
-    await restockOwnItems(ownItems);
-  }
-
-  const nextStatus = recomputeOrderStatus({ ...order, items: nextItems });
-  const values = {
-    items: nextItems,
-    status: nextStatus,
-    updatedAt: now,
-    ...(nextStatus === 'delivered' && !order.deliveredAt ? { deliveredAt: now } : {}),
-  };
-  const updated = await orderModel.updateOrder(req.params.idOrNumber, values);
   const updatedOwn = filterOwnItems(updated, storeIds);
   const customers = await customersForOrders([updated]);
 

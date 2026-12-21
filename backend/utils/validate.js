@@ -58,7 +58,7 @@ function phone(value, { required = false } = {}) {
     if (required) throw badRequest('phone is required');
     return undefined;
   }
-  const digits = String(value).replace(/[\s-]/g, '').replace(/^\+?91/, '');
+  const digits = String(value).replace(/[\s-]/g, '').replace(/^(\+91|91(?=\d{10}$))/, '');
   assert(PHONE_RE.test(digits), 'Enter a valid 10-digit Indian mobile number');
   return digits;
 }

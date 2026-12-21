@@ -6,7 +6,7 @@ const config = require('../config/env');
 const { connectDB, getDB, closeDB } = require('../config/db');
 const { hashPassword } = require('../utils/passwords');
 
-const DATA_FILE = path.join(__dirname, '..', '..', 'src', 'data.ts');
+const DATA_FILE = path.join(__dirname, '..', '..', 'frontend', 'src', 'data.ts');
 
 /**
  * Extract a JavaScript literal (array or object) from the frontend's data.ts.
@@ -15,7 +15,7 @@ const DATA_FILE = path.join(__dirname, '..', '..', 'src', 'data.ts');
  */
 function extractLiteral(source, marker, openChar, closeChar) {
   const markerIndex = source.indexOf(marker);
-  if (markerIndex === -1) throw new Error(`Could not find "${marker}" in src/data.ts`);
+  if (markerIndex === -1) throw new Error(`Could not find "${marker}" in frontend/src/data.ts`);
 
   // Skip past the type annotation (`Category[]`, etc.) and start at the
   // literal on the right-hand side of the assignment.
@@ -196,7 +196,9 @@ async function main() {
   await closeDB();
 }
 
-main().catch(async (error) => {
+module.exports = { DATA_FILE };
+
+if (require.main === module) main().catch(async (error) => {
   console.error('Seed failed:', error.message);
   try {
     await closeDB();

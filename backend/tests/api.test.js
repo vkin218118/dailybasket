@@ -8,17 +8,7 @@ const { connectDB, getDB, closeDB } = require('../config/db');
 const { ensureIndexes } = require('../models/indexes');
 const { hashPassword } = require('../utils/passwords');
 const { createApp } = require('../app');
-
-function resolveTestUri() {
-  if (process.env.MONGO_URI_TEST) return process.env.MONGO_URI_TEST;
-  const url = new URL(config.mongoUri);
-  url.pathname = '/dailybasket_test';
-  const uri = url.toString();
-  if (!/test/i.test(new URL(uri).pathname)) {
-    throw new Error('Refusing to run tests against a non-test database');
-  }
-  return uri;
-}
+const { resolveTestUri } = require('./testDb');
 
 const TEST_URI = resolveTestUri();
 

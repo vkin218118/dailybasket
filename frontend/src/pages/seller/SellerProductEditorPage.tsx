@@ -59,6 +59,7 @@ export function SellerProductEditorPage() {
   const { shopId } = useSeller();
   const { notify } = useShop();
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const loadedStock = useRef(0);
   const [form, setForm] = useState<ProductForm>(emptyForm);
   const [loading, setLoading] = useState(editing);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -73,6 +74,7 @@ export function SellerProductEditorPage() {
     try {
       const result = await api.seller.products.get(productId, shopId);
       const product: SellerProduct = result.product;
+      loadedStock.current = product.stock ?? 0;
       setForm({
         name: product.name || '',
         brand: product.brand || '',
@@ -162,7 +164,11 @@ export function SellerProductEditorPage() {
     setSaving(true);
     try {
       if (editing && productId) {
-        await api.seller.products.update(productId, values, shopId);
+        const { stock: nextStock, ...rest } = values;
+        const changes = nextStock === loadedStock.current
+          ? rest
+          : { ...values, expectedStock: loadedStock.current };
+        await api.seller.products.update(productId, changes, shopId);
         notify('Product updated', 'success');
       } else {
         await api.seller.products.create(values);

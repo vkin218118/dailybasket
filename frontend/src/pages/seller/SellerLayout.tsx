@@ -14,6 +14,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { PageLoader } from '../../components/PageLoader';
 import { Logo } from '../../components/Logo';
 import { ToastStack } from '../../components/ToastStack';
 import { cx } from '../../lib/format';
@@ -236,7 +237,7 @@ export function SellerLayout() {
               {error} <button type="button" onClick={() => void refresh()} className="font-semibold underline">Retry</button>
             </div>
           ) : (
-            <Outlet />
+            <PageLoader key={location.pathname}><Outlet /></PageLoader>
           )}
         </main>
       </div>

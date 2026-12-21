@@ -82,7 +82,19 @@ async function closeDB() {
   connectPromise = null;
 }
 
+// Transactions need a replica set (MongoDB Atlas already is one).
+// The driver re-runs `work` on write conflicts, so `work` must re-read its data.
+async function withTransaction(work) {
+  const session = client.startSession();
+  try {
+    return await session.withTransaction(() => work(session));
+  } finally {
+    await session.endSession();
+  }
+}
+
 module.exports = {
+  withTransaction,
   connectDB,
   getDB,
   isConnected,

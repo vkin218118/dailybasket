@@ -109,10 +109,10 @@ async function listSellerProducts({ storeIds, search, status, category, skip, li
   return { items, total };
 }
 
-async function updateSellerProduct(identifier, storeIds, values) {
+async function updateSellerProduct(identifier, storeIds, values, expected = {}) {
   if (!storeIds.length) return null;
   return collection().findOneAndUpdate(
-    { ...identifierQuery(identifier), storeId: { $in: storeIds } },
+    { ...identifierQuery(identifier), storeId: { $in: storeIds }, ...expected },
     { $set: { ...values, updatedAt: new Date() } },
     { returnDocument: 'after' },
   );
@@ -167,10 +167,10 @@ async function findBySlug(slug) {
   return collection().findOne({ slug });
 }
 
-async function findManyByIds(ids) {
+async function findManyByIds(ids, options) {
   const objectIds = ids.filter((id) => ObjectId.isValid(id)).map((id) => new ObjectId(id));
   if (!objectIds.length) return [];
-  return collection().find({ _id: { $in: objectIds } }).toArray();
+  return collection().find({ _id: { $in: objectIds } }, options).toArray();
 }
 
 async function createProduct(document) {
@@ -180,13 +180,13 @@ async function createProduct(document) {
   return { ...product, _id: result.insertedId };
 }
 
-async function updateProduct(identifier, values) {
+async function updateProduct(identifier, values, expected = {}) {
   const query = ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)
     ? { _id: new ObjectId(identifier) }
     : { slug: identifier };
 
   return collection().findOneAndUpdate(
-    query,
+    { ...query, ...expected },
     { $set: { ...values, updatedAt: new Date() } },
     { returnDocument: 'after' },
   );
@@ -199,19 +199,25 @@ async function deleteProduct(identifier) {
   return collection().deleteOne(query);
 }
 
-async function decrementStock(productId, qty) {
+async function decrementStock(productId, qty, options) {
   const result = await collection().updateOne(
     { _id: new ObjectId(productId), stock: { $gte: qty } },
     { $inc: { stock: -qty }, $set: { updatedAt: new Date() } },
+    options,
   );
   return result.modifiedCount === 1;
 }
 
-async function incrementStock(productId, qty) {
-  return collection().updateOne(
+async function incrementStock(productId, qty, options) {
+  const result = await collection().updateOne(
     { _id: new ObjectId(productId) },
     { $inc: { stock: qty }, $set: { updatedAt: new Date() } },
+    options,
   );
+  if (!result.matchedCount) {
+    console.warn(`[stock] Product ${productId} no longer exists; ${qty} unit(s) not restocked`);
+  }
+  return result;
 }
 
 async function countByCategory(slug) {

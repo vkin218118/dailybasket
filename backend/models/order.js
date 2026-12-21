@@ -4,8 +4,8 @@ const { escapeRegex } = require('../utils/validate');
 
 const collection = () => getDB().collection('orders');
 
-async function createOrder(document) {
-  const result = await collection().insertOne(document);
+async function createOrder(document, options) {
+  const result = await collection().insertOne({ ...document }, options);
   return { ...document, _id: result.insertedId };
 }
 
@@ -21,57 +21,18 @@ async function listOrders({ userId, status, skip, limit }) {
   return { items, total };
 }
 
-async function findByIdOrNumber(identifier) {
+async function findByIdOrNumber(identifier, options) {
   if (ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)) {
-    return collection().findOne({ _id: new ObjectId(identifier) });
+    return collection().findOne({ _id: new ObjectId(identifier) }, options);
   }
-  return collection().findOne({ orderNumber: identifier });
+  return collection().findOne({ orderNumber: identifier }, options);
 }
 
-async function updateStatus(identifier, status) {
-  const query = ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)
-    ? { _id: new ObjectId(identifier) }
-    : { orderNumber: identifier };
+async function updateById(_id, values, options) {
   return collection().findOneAndUpdate(
-    query,
-    { $set: { status, updatedAt: new Date() } },
-    { returnDocument: 'after' },
-  );
-}
-
-async function updateOrder(identifier, values) {
-  const query = ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)
-    ? { _id: new ObjectId(identifier) }
-    : { orderNumber: identifier };
-  return collection().findOneAndUpdate(
-    query,
+    { _id },
     { $set: { ...values, updatedAt: new Date() } },
-    { returnDocument: 'after' },
-  );
-}
-
-async function setAllItemsStatus(identifier, status) {
-  const query = ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)
-    ? { _id: new ObjectId(identifier) }
-    : { orderNumber: identifier };
-  const now = new Date();
-  return collection().findOneAndUpdate(
-    query,
-    [{
-      $set: {
-        status,
-        items: {
-          $map: {
-            input: '$items',
-            as: 'item',
-            in: { $mergeObjects: ['$$item', { fulfillmentStatus: status, fulfillmentUpdatedAt: now }] },
-          },
-        },
-        updatedAt: now,
-        ...(status === 'delivered' ? { deliveredAt: { $ifNull: ['$deliveredAt', now] } } : {}),
-      },
-    }],
-    { returnDocument: 'after' },
+    { ...options, returnDocument: 'after' },
   );
 }
 
@@ -104,12 +65,12 @@ async function listSellerOrders({ storeIds, status, search, skip, limit }) {
   return { items, total };
 }
 
-async function findSellerOrder(identifier, storeIds) {
+async function findSellerOrder(identifier, storeIds, options) {
   if (!storeIds.length) return null;
   const query = ObjectId.isValid(identifier) && /^[a-f0-9]{24}$/i.test(identifier)
     ? { _id: new ObjectId(identifier) }
     : { orderNumber: identifier };
-  return collection().findOne({ $and: [query, sellerOrderFilter(storeIds)] });
+  return collection().findOne({ $and: [query, sellerOrderFilter(storeIds)] }, options);
 }
 
 async function listOrdersForStores(storeIds, { since } = {}) {
@@ -145,9 +106,7 @@ module.exports = {
   createOrder,
   listOrders,
   findByIdOrNumber,
-  updateStatus,
-  updateOrder,
-  setAllItemsStatus,
+  updateById,
   listSellerOrders,
   findSellerOrder,
   listOrdersForStores,

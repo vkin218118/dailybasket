@@ -1,3 +1,5 @@
+const { stockFilter, staleStock } = require('../utils/stockGuard');
+const { assertImageRefs } = require('../utils/imageRefs');
 const productModel = require('../models/product');
 const categoryModel = require('../models/category');
 const { serializeProduct } = require('../utils/serializers');
@@ -123,6 +125,7 @@ async function uniqueSlug(baseSlug) {
 
 async function createProduct(req, res) {
   const values = await buildProductValues(req.body);
+  assertImageRefs(values);
 
   if (!values.description) {
     values.description = `${values.name} from ${values.brand}.`;
@@ -158,7 +161,10 @@ async function updateProduct(req, res) {
     if (duplicate) throw conflict('A product with that slug already exists');
   }
 
-  const updated = await productModel.updateProduct(req.params.idOrSlug, values);
+  assertImageRefs(values);
+  const updated = await productModel.updateProduct(
+    req.params.idOrSlug, values, stockFilter(req.body, values));
+  if (!updated) throw values.stock !== undefined ? staleStock() : notFound('Product not found');
   return res.status(200).json({ success: true, product: serializeProduct(updated) });
 }
 
